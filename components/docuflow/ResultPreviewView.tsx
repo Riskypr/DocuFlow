@@ -71,21 +71,37 @@ export default function ResultPreviewView({
   };
 
   const handleShare = async () => {
-    setShareNote("");
-    try {
-      const file = new File([result.blob], result.fileName, { type: result.blob.type });
-      if (navigator.share && navigator.canShare?.({ files: [file] })) {
+    // Build the File first (synchronous, before any await) to stay in the user gesture chain
+    const shareFile = new File([result.blob], result.fileName, { type: result.blob.type });
+    const canWebShare =
+      typeof navigator.share === "function" &&
+      typeof navigator.canShare === "function" &&
+      navigator.canShare({ files: [shareFile] });
+
+    if (canWebShare) {
+      try {
         await navigator.share({
           title: result.fileName,
           text: "Dokumen diproses menggunakan DocuFlow",
-          files: [file],
+          files: [shareFile],
         });
         return;
+      } catch {
+        // User cancelled native share sheet — do nothing
+        return;
       }
-      saveBlob(result.blob, result.fileName);
-      setShareNote("Browser tidak mendukung Web Share langsung — file telah diunduh.");
+    }
+
+    // Fallback: copy download link or trigger download
+    try {
+      const url = URL.createObjectURL(result.blob);
+      await navigator.clipboard.writeText(url);
+      setShareNote("Link berkas disalin ke clipboard!");
+      setTimeout(() => URL.revokeObjectURL(url), 30_000);
     } catch {
-      // User cancelled native share sheet
+      // Clipboard also not available, fall back to download
+      saveBlob(result.blob, result.fileName);
+      setShareNote("Browser tidak mendukung berbagi langsung — berkas telah diunduh.");
     }
   };
 
@@ -345,8 +361,7 @@ export default function ResultPreviewView({
 
         {shareNote && (
           <p className="text-center text-[11px] font-medium text-emerald-700">{shareNote}</p>
-        )}
-      </div>
+        )}      </div>
 
       {/* Privacy & Process Another */}
       <section className="rounded-2xl bg-[#EFF4FF] p-4 text-center">

@@ -173,3 +173,132 @@ export function createZipBlob(entries: { name: string; data: Uint8Array }[]): Bl
 
   return new Blob(blobParts, { type: "application/zip" });
 }
+
+export async function getImageDimensions(file: File): Promise<{ width: number; height: number }> {
+  const bitmap = await createImageBitmap(file);
+  try {
+    return { width: bitmap.width, height: bitmap.height };
+  } finally {
+    bitmap.close();
+  }
+}
+
+export interface ImageToPdfOptions {
+  pageSize: "a4" | "letter" | "fit";
+  orientation: "portrait" | "landscape";
+  margin: "none" | "medium" | "wide";
+  quality: "hq" | "standard" | "high-compression";
+  cleanShadows: boolean;
+}
+
+const MM_TO_PT = 72 / 25.4;
+
+function getMarginPt(margin: ImageToPdfOptions["margin"]): number {
+  if (margin === "medium") return 15 * MM_TO_PT;
+  if (margin === "wide") return 25 * MM_TO_PT;
+  return 0;
+}
+
+async function prepareImageBytes(
+  file: File,
+  rotation: number,
+  quality: ImageToPdfOptions["quality"],
+  cleanShadows: boolean,
+): Promise<{ bytes: Uint8Array; format: "jpg" | "png" }> {
+  const isNativeJpg = file.type === "image/jpeg";
+  const isNativePng = file.type === "image/png";
+
+  if (rotation % 360 === 0 && !cleanShadows && quality === "hq" && (isNativeJpg || isNativePng)) {
+    return {
+      bytes: new Uint8Array(await file.arrayBuffer()),
+      format: isNativePng ? "png" : "jpg",
+    };
+  }
+
+  const bitmap = await createImageBitmap(file);
+  try {
+    const normalizedRot = ((rotation % 360) + 360) % 360;
+    const swapAxes = normalizedRot === 90 || normalizedRot === 270;
+    const rawW = swapAxes ? bitmap.height : bitmap.width;
+    const rawH = swapAxes ? bitmap.width : bitmap.height;
+
+    const maxDim =
+      quality === "high-compression" ? 1600 : quality === "standard" ? 2400 : Math.max(rawW, rawH);
+    const scale = Math.min(1, maxDim / Math.max(rawW, rawH));
+    const targetW = Math.max(1, Math.round(rawW * scale));
+    const targetH = Math.max(1, Math.round(rawH * scale));
+
+    const canvas = document.createElement("canvas");
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Browser tidak dapat memproses gambar ini.");
+
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, targetW, targetH);
+
+    if (cleanShadows) {
+      ctx.filter = "contrast(1.22) brightness(1.07)";
+    }
+
+    ctx.save();
+    ctx.translate(targetW / 2, targetH / 2);
+    ctx.rotate((normalizedRot * Math.PI) / 180);
+    const drawW = swapAxes ? targetH : targetW;
+    const drawH = swapAxes ? targetW : targetH;
+    ctx.drawImage(bitmap, -drawW / 2, -drawH / 2, drawW, drawH);
+    ctx.restore();
+
+    const usePng = quality === "hq" && isNativePng && !cleanShadows;
+    const mime = usePng ? "image/png" : "image/jpeg";
+    const jpegQuality = quality === "hq" ? 0.94 : quality === "standard" ? 0.82 : 0.62;
+    const blob = await canvasToBlob(canvas, mime, usePng ? undefined : jpegQuality);
+    return {
+      bytes: new Uint8Array(await blob.arrayBuffer()),
+      format: usePng ? "png" : "jpg",
+    };
+  } finally {
+    bitmap.close();
+  }
+}
+
+export async function addImagePageToPdf(
+  pdfDoc: PDFDocument,
+  item: { file: File; rotation: number },
+  options: ImageToPdfOptions,
+) {
+  const { bytes, format } = await prepareImageBytes(
+    item.file,
+    item.rotation,
+    options.quality,
+    options.cleanShadows,
+  );
+  const embedded = format === "png" ? await pdfDoc.embedPng(bytes) : await pdfDoc.embedJpg(bytes);
+  const marginPt = getMarginPt(options.margin);
+
+  let pageW: number;
+  let pageH: number;
+  if (options.pageSize === "fit") {
+    pageW = embedded.width + marginPt * 2;
+    pageH = embedded.height + marginPt * 2;
+  } else {
+    const base = options.pageSize === "a4" ? [595.28, 841.89] : [612, 792];
+    const isLandscape = options.orientation === "landscape";
+    pageW = isLandscape ? base[1] : base[0];
+    pageH = isLandscape ? base[0] : base[1];
+  }
+
+  const page = pdfDoc.addPage([pageW, pageH]);
+  const availW = Math.max(10, pageW - marginPt * 2);
+  const availH = Math.max(10, pageH - marginPt * 2);
+  const scale = Math.min(availW / embedded.width, availH / embedded.height);
+  const drawW = embedded.width * scale;
+  const drawH = embedded.height * scale;
+
+  page.drawImage(embedded, {
+    x: (pageW - drawW) / 2,
+    y: (pageH - drawH) / 2,
+    width: drawW,
+    height: drawH,
+  });
+}

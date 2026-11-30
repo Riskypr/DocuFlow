@@ -55,11 +55,9 @@ button {
 @keyframes df-view-enter {
   from {
     opacity: 0;
-    transform: translateY(8px);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
   }
 }
 
@@ -75,7 +73,7 @@ button {
 }
 
 .animate-view-enter {
-  animation: df-view-enter 0.24s cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: df-view-enter 0.18s ease both;
 }
 
 .animate-dropdown-enter {

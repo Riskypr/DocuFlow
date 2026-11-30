@@ -11,6 +11,7 @@ import {
   CloudCheck,
   CopyPlus,
   Files,
+  ImagePlus,
   LayoutGrid,
   RefreshCw,
   User,
@@ -55,6 +56,18 @@ const DESKTOP_TOOLS: {
       "Satukan puluhan berkas dokumen PDF ke dalam satu urutan teratur secara seret dan lepas.",
     cta: "Buka Alat Gabung",
     icon: Files,
+  },
+  {
+    id: "image-to-pdf",
+    targetView: "image-to-pdf",
+    title: "Gambar ke PDF",
+    badge: "Baru",
+    badgeTone: "bg-[#FFF1F2] text-[#E11D48]",
+    iconBg: "bg-[#FFF1F2] text-[#E11D48]",
+    description:
+      "Satukan foto atau gambar (JPG, PNG, WEBP) menjadi dokumen PDF tajam dengan tata letak ISO.",
+    cta: "Buka Konverter",
+    icon: ImagePlus,
   },
   {
     id: "extract",
@@ -140,11 +153,13 @@ export default function Navbar() {
             ? "Pratinjau"
             : view === "merge"
               ? "Gabung PDF"
-              : view === "compress"
-                ? "Kompres"
-                : view === "extract-rotate"
-                  ? "Ekstrak & Putar"
-                  : "Beranda";
+              : view === "image-to-pdf"
+                ? "Gambar ke PDF"
+                : view === "compress"
+                  ? "Kompres"
+                  : view === "extract-rotate"
+                    ? "Ekstrak & Putar"
+                    : "Beranda";
 
   return (
     <header
