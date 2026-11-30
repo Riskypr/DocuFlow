@@ -73,8 +73,8 @@ Alat konverter gambar ke PDF terbaru mendukung:
 ### Instalasi
 
 ```bash
-git clone https://github.com/Riskypr/pdf-merger.git
-cd pdf-merger
+git clone https://github.com/Riskypr/DocuFlow.git
+cd DocuFlow
 npm install
 ```
 
@@ -103,7 +103,7 @@ npm run lint
 ## 📁 Struktur Proyek
 
 ```
-pdf-merger/
+DocuFlow/
 ├── app/
 │   ├── layout.tsx          # Root layout (font, NavigationProvider)
 │   ├── globals.css         # CSS vars, animasi, kursor global
@@ -196,4 +196,4 @@ Pull request sangat disambut! Pastikan:
 
 ## 📝 Lisensi
 
-MIT © 2024 [DocuFlow](https://github.com/Riskypr/pdf-merger)
+MIT © 2024 [DocuFlow](https://github.com/Riskypr/DocuFlow)
