@@ -76,7 +76,7 @@ export default function PdfMerger() {
   };
 
   return (
-    <main className="mx-auto w-full max-w-2xl px-4 py-5 pb-24 sm:px-6 sm:py-7 md:pb-12">
+    <main className="mx-auto w-full max-w-2xl px-4 py-5 pb-24 sm:px-6 sm:py-7 md:pb-12 lg:max-w-6xl">
       {previewResult ? (
         <div key={`preview-${previewResult.id}`} className="animate-view-enter">
           <ResultPreviewView

@@ -1,6 +1,6 @@
 export type ViewMode = "home" | "merge" | "compress" | "extract-rotate" | "image-to-pdf";
 
-export type CompressionLevel = "max" | "recommended" | "light";
+export type CompressionLevel = "ultra" | "max" | "recommended" | "light";
 
 export type PdfPageSize = "a4" | "letter" | "fit";
 export type PdfOrientation = "portrait" | "landscape";

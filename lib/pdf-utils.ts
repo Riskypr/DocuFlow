@@ -53,6 +53,196 @@ export async function compressImage(file: File, quality = 0.8) {
   }
 }
 
+/**
+ * Ultra compression for large images (e.g., 40–50 MB -> 2–4 MB or smaller):
+ * downscales oversized dimensions and encodes with aggressive JPEG/WebP quality.
+ */
+export async function compressImageUltra(file: File, maxDimension = 1280, quality = 0.32) {
+  const bitmap = await createImageBitmap(file);
+  try {
+    const scale = Math.min(1, maxDimension / Math.max(bitmap.width, bitmap.height));
+    const width = Math.max(1, Math.round(bitmap.width * scale));
+    const height = Math.max(1, Math.round(bitmap.height * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("Browser tidak dapat memproses gambar ini.");
+    // White backdrop for PNG/transparent sources converted to JPEG
+    const outputMime = file.type === "image/webp" ? "image/webp" : "image/jpeg";
+    if (outputMime === "image/jpeg") {
+      context.fillStyle = "#ffffff";
+      context.fillRect(0, 0, width, height);
+    }
+    context.drawImage(bitmap, 0, 0, width, height);
+    const blob = await canvasToBlob(canvas, outputMime, quality);
+    const ext = outputMime === "image/webp" ? "webp" : "jpg";
+    return { blob, width, height, ext };
+  } finally {
+    bitmap.close();
+  }
+}
+
+function getUltraPdfSettings(numPages: number) {
+  if (numPages > 120) return { maxDim: 760, jpegQuality: 0.28 };
+  if (numPages > 60) return { maxDim: 840, jpegQuality: 0.32 };
+  if (numPages > 20) return { maxDim: 920, jpegQuality: 0.35 };
+  return { maxDim: 1000, jpegQuality: 0.38 };
+}
+
+async function renderUltraPageJpeg(
+  srcDoc: import("pdfjs-dist").PDFDocumentProxy,
+  pageNum: number,
+  canvas: HTMLCanvasElement,
+  ctx: CanvasRenderingContext2D,
+  maxDim: number,
+  jpegQuality: number,
+) {
+  const page = await srcDoc.getPage(pageNum);
+  const baseVp = page.getViewport({ scale: 1 });
+  const scale = Math.min(1.1, maxDim / Math.max(baseVp.width, baseVp.height));
+  const renderVp = page.getViewport({ scale });
+
+  canvas.width = Math.max(1, Math.floor(renderVp.width));
+  canvas.height = Math.max(1, Math.floor(renderVp.height));
+
+  ctx.filter = "none";
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // Subtle contrast boost whitens noisy backgrounds -> sharper text + much smaller JPEG
+  ctx.filter = "contrast(1.12) brightness(1.04)";
+  await page.render({ canvasContext: ctx, viewport: renderVp }).promise;
+  ctx.filter = "none";
+  page.cleanup();
+
+  const jpgBlob = await canvasToBlob(canvas, "image/jpeg", jpegQuality);
+  return { jpgBlob, width: baseVp.width, height: baseVp.height };
+}
+
+/**
+ * Estimates the real Ultra-compressed PDF size by sampling up to 5 evenly-spaced pages
+ * with the exact same canvas/JPEG pipeline used in compressPdfUltra.
+ */
+export async function estimatePdfUltraSize(file: File): Promise<number> {
+  const sourceBuffer = await file.arrayBuffer();
+  const pdfjs = await import("pdfjs-dist");
+  pdfjs.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjs.version}/pdf.worker.min.mjs`;
+
+  const srcDoc = await pdfjs.getDocument({ data: new Uint8Array(sourceBuffer.slice(0)) }).promise;
+  const numPages = srcDoc.numPages;
+  const { maxDim, jpegQuality } = getUltraPdfSettings(numPages);
+
+  const samplePages = Array.from(
+    new Set([
+      1,
+      Math.max(1, Math.round(numPages * 0.25)),
+      Math.max(1, Math.round(numPages * 0.5)),
+      Math.max(1, Math.round(numPages * 0.75)),
+      numPages,
+    ]),
+  );
+
+  const canvas = document.createElement("canvas");
+  const ctx = canvas.getContext("2d");
+  if (!ctx) {
+    await srcDoc.destroy();
+    return Math.round(file.size * 0.25);
+  }
+
+  let sampledBytes = 0;
+  try {
+    for (const pageNum of samplePages) {
+      const { jpgBlob } = await renderUltraPageJpeg(
+        srcDoc,
+        pageNum,
+        canvas,
+        ctx,
+        maxDim,
+        jpegQuality,
+      );
+      // Include small PDF page/xref overhead (~900 B/page with object streams)
+      sampledBytes += jpgBlob.size + 900;
+    }
+  } finally {
+    canvas.width = 1;
+    canvas.height = 1;
+    await srcDoc.destroy();
+  }
+
+  const avgPerPage = sampledBytes / samplePages.length;
+  const estimated = Math.round(avgPerPage * numPages);
+  return Math.min(file.size, Math.max(1024, estimated));
+}
+
+/**
+ * Ultra compression for heavy/scanned PDFs (e.g., 40–50 MB -> ~2–5 MB):
+ * rasterizes each page on a single reused canvas at adaptive readable DPI with
+ * background-whitening contrast boost and compact JPEG encoding.
+ */
+export async function compressPdfUltra(
+  file: File,
+  onProgress?: (current: number, total: number) => void,
+): Promise<{ bytes: Uint8Array; pageCount: number }> {
+  const sourceBuffer = await file.arrayBuffer();
+  const pdfjs = await import("pdfjs-dist");
+  pdfjs.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjs.version}/pdf.worker.min.mjs`;
+
+  const srcDoc = await pdfjs.getDocument({ data: new Uint8Array(sourceBuffer.slice(0)) }).promise;
+  const numPages = srcDoc.numPages;
+  const { maxDim, jpegQuality } = getUltraPdfSettings(numPages);
+
+  const outPdf = await PDFDocument.create();
+  const canvas = document.createElement("canvas");
+  const ctx = canvas.getContext("2d");
+  if (!ctx) {
+    await srcDoc.destroy();
+    throw new Error("Browser tidak dapat memproses kanvas PDF.");
+  }
+
+  try {
+    for (let pageNum = 1; pageNum <= numPages; pageNum++) {
+      const { jpgBlob, width, height } = await renderUltraPageJpeg(
+        srcDoc,
+        pageNum,
+        canvas,
+        ctx,
+        maxDim,
+        jpegQuality,
+      );
+      const jpgBytes = new Uint8Array(await jpgBlob.arrayBuffer());
+      const embedded = await outPdf.embedJpg(jpgBytes);
+
+      const outPage = outPdf.addPage([width, height]);
+      outPage.drawImage(embedded, {
+        x: 0,
+        y: 0,
+        width,
+        height,
+      });
+
+      onProgress?.(pageNum, numPages);
+      // Yield to event loop so UI stays responsive on large PDFs
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+    }
+  } finally {
+    canvas.width = 1;
+    canvas.height = 1;
+    await srcDoc.destroy();
+  }
+
+  const ultraBytes = await outPdf.save({ useObjectStreams: true });
+
+  // Safety guard: if a tiny pure-text PDF somehow got bigger, fall back to lossless object-stream save
+  if (ultraBytes.byteLength >= file.size) {
+    const fallbackDoc = await PDFDocument.load(sourceBuffer, { ignoreEncryption: true });
+    const fallbackBytes = await fallbackDoc.save({ useObjectStreams: true });
+    return { bytes: fallbackBytes, pageCount: fallbackDoc.getPageCount() };
+  }
+
+  return { bytes: ultraBytes, pageCount: numPages };
+}
+
 export function parsePageRanges(input: string, pageCount: number): number[] {
   const pages = new Set<number>();
   for (const rawPart of input.split(",")) {
