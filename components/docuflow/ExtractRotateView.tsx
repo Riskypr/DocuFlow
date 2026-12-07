@@ -6,6 +6,8 @@ import { PDFDocument, degrees } from "pdf-lib";
 import {
   Check,
   CheckSquare,
+  ChevronLeft,
+  ChevronRight,
   Download,
   FileText,
   LoaderCircle,
@@ -36,31 +38,51 @@ interface PageState {
   rotation: number;
 }
 
+const PAGES_PER_VIEW = 24;
+
+function yieldToMain() {
+  return new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+}
+
+function toExactArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  if (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength) {
+    return bytes.buffer as ArrayBuffer;
+  }
+  return bytes.buffer.slice(
+    bytes.byteOffset,
+    bytes.byteOffset + bytes.byteLength,
+  ) as ArrayBuffer;
+}
+
 export default function ExtractRotateView({
   initialFile,
   onPreview,
 }: ExtractRotateViewProps) {
   const [file, setFile] = useState<File | null>(null);
-  /** Stable ArrayBuffer copy used only for thumbnail rendering */
+  /** Shared ArrayBuffer reused for thumbnails and pdf-lib operations */
   const [pdfBuffer, setPdfBuffer] = useState<ArrayBuffer | null>(null);
   const [pages, setPages] = useState<PageState[]>([]);
+  const [gridPage, setGridPage] = useState(1);
   const [mode, setMode] = useState<"extract" | "remove">("extract");
   const [outputFormat, setOutputFormat] = useState<"single" | "zip">("single");
   const [rangeInput, setRangeInput] = useState("");
+  const [loadingFile, setLoadingFile] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [progressText, setProgressText] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
   const loadPdfFile = async (pdfFile: File) => {
     setError("");
     setNotice("");
+    setLoadingFile(true);
     try {
       const buffer = await pdfFile.arrayBuffer();
-      const doc = await PDFDocument.load(buffer);
+      const doc = await PDFDocument.load(buffer, { ignoreEncryption: true });
       const count = doc.getPageCount();
       setFile(pdfFile);
-      // Keep a separate copy of the buffer for thumbnails
-      setPdfBuffer(buffer.slice(0));
+      setPdfBuffer(buffer);
+      setGridPage(1);
       setPages(
         Array.from({ length: count }, (_, idx) => ({
           pageNumber: idx + 1,
@@ -71,20 +93,28 @@ export default function ExtractRotateView({
       setRangeInput(count > 1 ? `1-${Math.min(4, count)}` : "1");
     } catch {
       setError("PDF tidak bisa dibaca. Pastikan file tidak rusak atau dilindungi kata sandi.");
+    } finally {
+      setLoadingFile(false);
     }
   };
 
   useEffect(() => {
     if (!initialFile) return;
     let active = true;
-    void initialFile
-      .arrayBuffer()
-      .then((buf) => PDFDocument.load(buf).then((doc) => ({ buf, doc })))
+    void Promise.resolve()
+      .then(() => {
+        if (active) setLoadingFile(true);
+        return initialFile.arrayBuffer();
+      })
+      .then((buf) =>
+        PDFDocument.load(buf, { ignoreEncryption: true }).then((doc) => ({ buf, doc })),
+      )
       .then(({ buf, doc }) => {
         if (!active) return;
         const count = doc.getPageCount();
         setFile(initialFile);
-        setPdfBuffer(buf.slice(0));
+        setPdfBuffer(buf);
+        setGridPage(1);
         setPages(
           Array.from({ length: count }, (_, idx) => ({
             pageNumber: idx + 1,
@@ -97,6 +127,9 @@ export default function ExtractRotateView({
       .catch(() => {
         if (active)
           setError("PDF tidak bisa dibaca. Pastikan file tidak rusak atau dilindungi kata sandi.");
+      })
+      .finally(() => {
+        if (active) setLoadingFile(false);
       });
     return () => { active = false; };
   }, [initialFile]);
@@ -156,9 +189,10 @@ export default function ExtractRotateView({
 
   const handleSaveRotationOnly = async () => {
     if (!file) return;
-    setError(""); setNotice(""); setBusy(true);
+    setError(""); setNotice(""); setBusy(true); setProgressText("Menyimpan rotasi...");
     try {
-      const doc = await PDFDocument.load(await file.arrayBuffer());
+      const sourceBytes = pdfBuffer ?? (await file.arrayBuffer());
+      const doc = await PDFDocument.load(sourceBytes, { ignoreEncryption: true });
       doc.getPages().forEach((page, idx) => {
         const rot = pages[idx]?.rotation ?? 0;
         if (rot !== 0)
@@ -166,25 +200,25 @@ export default function ExtractRotateView({
       });
       const bytes = await doc.save();
       const outName = `${file.name.replace(/\.pdf$/i, "")}-rotasi.pdf`;
-      const pdfBuffer = bytes.buffer.slice(
-        bytes.byteOffset,
-        bytes.byteOffset + bytes.byteLength,
-      ) as ArrayBuffer;
-      const blob = new Blob([pdfBuffer], { type: "application/pdf" });
+      const outBuffer = toExactArrayBuffer(bytes);
+      const blob = new Blob([outBuffer], { type: "application/pdf" });
       onPreview({
         id: `${Date.now()}`,
         fileName: outName,
         badgeLabel: "PDF Diputar",
         actionLabel: "Diputar",
         blob,
-        pdfBuffer,
+        pdfBuffer: outBuffer,
         pageCount: doc.getPageCount(),
         originalSize: file.size,
         sourceView: "extract-rotate",
       });
     } catch {
       setError("Gagal menyimpan rotasi halaman.");
-    } finally { setBusy(false); }
+    } finally {
+      setBusy(false);
+      setProgressText("");
+    }
   };
 
   const handleExtract = async () => {
@@ -206,41 +240,53 @@ export default function ExtractRotateView({
     }
 
     setBusy(true);
+    setProgressText("Memuat dokumen...");
     try {
-      const source = await PDFDocument.load(await file.arrayBuffer());
+      const sourceBytes = pdfBuffer ?? (await file.arrayBuffer());
+      const source = await PDFDocument.load(sourceBytes, { ignoreEncryption: true });
       const baseName = file.name.replace(/\.pdf$/i, "");
 
       if (outputFormat === "single") {
         const outDoc = await PDFDocument.create();
-        const indices = targetPages.map((p) => p.pageNumber - 1);
-        const copied = await outDoc.copyPages(source, indices);
-        copied.forEach((page, i) => {
-          const rot = targetPages[i].rotation;
-          if (rot !== 0)
-            page.setRotation(degrees((page.getRotation().angle + rot) % 360));
-          outDoc.addPage(page);
-        });
+        const CHUNK_SIZE = 40;
+        for (let start = 0; start < targetPages.length; start += CHUNK_SIZE) {
+          const chunk = targetPages.slice(start, start + CHUNK_SIZE);
+          const indices = chunk.map((p) => p.pageNumber - 1);
+          const copied = await outDoc.copyPages(source, indices);
+          copied.forEach((page, i) => {
+            const rot = chunk[i].rotation;
+            if (rot !== 0)
+              page.setRotation(degrees((page.getRotation().angle + rot) % 360));
+            outDoc.addPage(page);
+          });
+          if (targetPages.length > CHUNK_SIZE) {
+            setProgressText(
+              `Menyalin ${Math.min(start + CHUNK_SIZE, targetPages.length)} / ${targetPages.length} hal...`,
+            );
+            await yieldToMain();
+          }
+        }
+        setProgressText("Menyusun berkas PDF...");
+        await yieldToMain();
         const bytes = await outDoc.save();
         const outName = `${baseName}-ekstrak.pdf`;
-        const pdfBuffer = bytes.buffer.slice(
-          bytes.byteOffset,
-          bytes.byteOffset + bytes.byteLength,
-        ) as ArrayBuffer;
-        const blob = new Blob([pdfBuffer], { type: "application/pdf" });
+        const outBuffer = toExactArrayBuffer(bytes);
+        const blob = new Blob([outBuffer], { type: "application/pdf" });
         onPreview({
           id: `${Date.now()}`,
           fileName: outName,
           badgeLabel: "Hasil Ekstrak PDF",
           actionLabel: "Diekstrak",
           blob,
-          pdfBuffer,
+          pdfBuffer: outBuffer,
           pageCount: outDoc.getPageCount(),
           originalSize: file.size,
           sourceView: "extract-rotate",
         });
       } else {
         const zipEntries: { name: string; data: Uint8Array }[] = [];
-        for (const tp of targetPages) {
+        for (let i = 0; i < targetPages.length; i++) {
+          const tp = targetPages[i];
           const singleDoc = await PDFDocument.create();
           const [copied] = await singleDoc.copyPages(source, [tp.pageNumber - 1]);
           if (tp.rotation !== 0)
@@ -248,7 +294,13 @@ export default function ExtractRotateView({
           singleDoc.addPage(copied);
           const bytes = await singleDoc.save();
           zipEntries.push({ name: `${baseName}-halaman-${tp.pageNumber}.pdf`, data: bytes });
+          if ((i + 1) % 5 === 0 || i + 1 === targetPages.length) {
+            setProgressText(`Memproses ${i + 1} / ${targetPages.length} hal...`);
+            await yieldToMain();
+          }
         }
+        setProgressText("Membuat arsip ZIP...");
+        await yieldToMain();
         const zipBlob = createZipBlob(zipEntries);
         const outName = `${baseName}-halaman.zip`;
         onPreview({
@@ -264,8 +316,16 @@ export default function ExtractRotateView({
       }
     } catch {
       setError("Gagal mengekstrak halaman PDF.");
-    } finally { setBusy(false); }
+    } finally {
+      setBusy(false);
+      setProgressText("");
+    }
   };
+
+  const totalGridPages = Math.max(1, Math.ceil(pages.length / PAGES_PER_VIEW));
+  const safeGridPage = Math.min(gridPage, totalGridPages);
+  const pageStartIdx = (safeGridPage - 1) * PAGES_PER_VIEW;
+  const visiblePages = pages.slice(pageStartIdx, pageStartIdx + PAGES_PER_VIEW);
 
   return (
     <div className="space-y-5">
@@ -290,20 +350,31 @@ export default function ExtractRotateView({
         {!file ? (
           <div className="flex flex-col items-center justify-center rounded-xl border-2 border-dashed border-slate-200 bg-slate-50/60 px-4 py-8 text-center">
             <span className="grid h-12 w-12 place-items-center rounded-full bg-[#FFE4E6] text-[#B91C1C]">
-              <UploadCloud size={24} />
+              {loadingFile ? (
+                <LoaderCircle size={24} className="animate-spin" />
+              ) : (
+                <UploadCloud size={24} />
+              )}
             </span>
             <p className="mt-3 text-sm font-bold text-slate-900">
-              {isDragActive ? "Lepaskan PDF di sini" : "Pilih file PDF untuk diatur"}
+              {loadingFile
+                ? "Membaca berkas PDF..."
+                : isDragActive
+                  ? "Lepaskan PDF di sini"
+                  : "Pilih file PDF untuk diatur"}
             </p>
             <p className="mt-1 text-xs text-slate-500">
-              Lihat semua halaman, putar orientasi, dan ekstrak halaman pilihan
+              {loadingFile
+                ? "Mohon tunggu, dokumen besar sedang dianalisis di browser"
+                : "Lihat semua halaman, putar orientasi, dan ekstrak halaman pilihan"}
             </p>
             <button
               type="button"
+              disabled={loadingFile}
               onClick={open}
-              className="mt-4 inline-flex items-center gap-2 rounded-full bg-[#B91C1C] px-5 py-2.5 text-xs font-bold text-white shadow-xs hover:bg-[#991B1B]"
+              className="mt-4 inline-flex items-center gap-2 rounded-full bg-[#B91C1C] px-5 py-2.5 text-xs font-bold text-white shadow-xs hover:bg-[#991B1B] disabled:opacity-50"
             >
-              Pilih File PDF
+              {loadingFile ? "Memuat..." : "Pilih File PDF"}
             </button>
           </div>
         ) : (
@@ -404,19 +475,46 @@ export default function ExtractRotateView({
             </div>
           </div>
 
-          {/* Page Grid — real PDF thumbnails */}
+          {/* Page Grid — paginated real PDF thumbnails */}
           <section className="space-y-2.5">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <h2 className="text-sm font-extrabold text-[#0F172A]">
                 Pratinjau Halaman
               </h2>
               <span className="text-[11px] font-semibold text-slate-400">
                 {selectedCount} / {pages.length} dipilih
+                {totalGridPages > 1
+                  ? ` • Hal. ${pageStartIdx + 1}–${Math.min(pageStartIdx + PAGES_PER_VIEW, pages.length)}`
+                  : ""}
               </span>
             </div>
 
+            {totalGridPages > 1 && (
+              <div className="flex items-center justify-between rounded-xl border border-slate-100 bg-white px-3 py-2 shadow-2xs">
+                <button
+                  type="button"
+                  disabled={safeGridPage <= 1}
+                  onClick={() => setGridPage((g) => Math.max(1, g - 1))}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                >
+                  <ChevronLeft size={14} /> Sebelumnya
+                </button>
+                <span className="text-[11px] font-bold text-slate-600">
+                  Bagian {safeGridPage} / {totalGridPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={safeGridPage >= totalGridPages}
+                  onClick={() => setGridPage((g) => Math.min(totalGridPages, g + 1))}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                >
+                  Berikutnya <ChevronRight size={14} />
+                </button>
+              </div>
+            )}
+
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-              {pages.map((p) => (
+              {visiblePages.map((p) => (
                 <div
                   key={p.pageNumber}
                   className={`group relative flex flex-col rounded-2xl border bg-white p-2.5 pb-3 transition-all ${
@@ -486,6 +584,30 @@ export default function ExtractRotateView({
                 </div>
               ))}
             </div>
+
+            {totalGridPages > 1 && (
+              <div className="flex items-center justify-between rounded-xl border border-slate-100 bg-white px-3 py-2 shadow-2xs">
+                <button
+                  type="button"
+                  disabled={safeGridPage <= 1}
+                  onClick={() => setGridPage((g) => Math.max(1, g - 1))}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                >
+                  <ChevronLeft size={14} /> Sebelumnya
+                </button>
+                <span className="text-[11px] font-bold text-slate-600">
+                  Hal. {pageStartIdx + 1}–{Math.min(pageStartIdx + PAGES_PER_VIEW, pages.length)} dari {pages.length}
+                </span>
+                <button
+                  type="button"
+                  disabled={safeGridPage >= totalGridPages}
+                  onClick={() => setGridPage((g) => Math.min(totalGridPages, g + 1))}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                >
+                  Berikutnya <ChevronRight size={14} />
+                </button>
+              </div>
+            )}
           </section>
 
           {/* Extraction Output Options */}
@@ -580,7 +702,8 @@ export default function ExtractRotateView({
             >
               {busy ? (
                 <>
-                  <LoaderCircle size={17} className="animate-spin" /> Memproses...
+                  <LoaderCircle size={17} className="animate-spin" />{" "}
+                  {progressText || "Memproses..."}
                 </>
               ) : (
                 <>

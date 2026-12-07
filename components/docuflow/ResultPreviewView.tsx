@@ -36,6 +36,7 @@ export default function ResultPreviewView({
 }: ResultPreviewViewProps) {
   const [previewMode, setPreviewMode] = useState<"single" | "grid">("single");
   const [currentPage, setCurrentPage] = useState(1);
+  const [gridPage, setGridPage] = useState(1);
   const [zoomed, setZoomed] = useState(false);
   const [downloaded, setDownloaded] = useState(false);
   const [shareNote, setShareNote] = useState("");
@@ -45,6 +46,11 @@ export default function ResultPreviewView({
   const isImage = result.blob.type.startsWith("image/");
   const isZip = !isPdf && !isImage && !!result.zipEntries;
   const totalPages = result.pageCount ?? 1;
+  const GRID_PER_PAGE = 24;
+  const totalGridPages = Math.max(1, Math.ceil(totalPages / GRID_PER_PAGE));
+  const safeGridPage = Math.min(gridPage, totalGridPages);
+  const gridStartPage = (safeGridPage - 1) * GRID_PER_PAGE + 1;
+  const gridEndPage = Math.min(totalPages, safeGridPage * GRID_PER_PAGE);
 
   useEffect(() => {
     if (!isImage) return;
@@ -274,23 +280,51 @@ export default function ResultPreviewView({
                 )}
               </div>
             ) : (
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-                {Array.from({ length: totalPages }, (_, idx) => idx + 1).map((pageNum) => (
-                  <button
-                    key={pageNum}
-                    type="button"
-                    onClick={() => {
-                      setCurrentPage(pageNum);
-                      setPreviewMode("single");
-                    }}
-                    className="flex flex-col items-center rounded-xl border border-slate-100 bg-[#F8FAFF] p-2 hover:border-[#B91C1C]/40"
-                  >
-                    <PdfPageThumb pdfData={result.pdfBuffer!} pageNumber={pageNum} width={130} />
-                    <span className="mt-1.5 text-[10px] font-bold text-slate-600">
-                      Halaman {pageNum}
+              <div className="space-y-3">
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                  {Array.from(
+                    { length: gridEndPage - gridStartPage + 1 },
+                    (_, idx) => gridStartPage + idx,
+                  ).map((pageNum) => (
+                    <button
+                      key={pageNum}
+                      type="button"
+                      onClick={() => {
+                        setCurrentPage(pageNum);
+                        setPreviewMode("single");
+                      }}
+                      className="flex flex-col items-center rounded-xl border border-slate-100 bg-[#F8FAFF] p-2 hover:border-[#B91C1C]/40"
+                    >
+                      <PdfPageThumb pdfData={result.pdfBuffer!} pageNumber={pageNum} width={130} />
+                      <span className="mt-1.5 text-[10px] font-bold text-slate-600">
+                        Halaman {pageNum}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+                {totalGridPages > 1 && (
+                  <div className="flex items-center justify-between pt-1">
+                    <button
+                      type="button"
+                      disabled={safeGridPage <= 1}
+                      onClick={() => setGridPage((g) => Math.max(1, g - 1))}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                    >
+                      <ChevronLeft size={14} /> Sebelumnya
+                    </button>
+                    <span className="text-[11px] font-bold text-slate-600">
+                      Hal. {gridStartPage}–{gridEndPage} / {totalPages}
                     </span>
-                  </button>
-                ))}
+                    <button
+                      type="button"
+                      disabled={safeGridPage >= totalGridPages}
+                      onClick={() => setGridPage((g) => Math.min(totalGridPages, g + 1))}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                    >
+                      Berikutnya <ChevronRight size={14} />
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </>
@@ -310,7 +344,7 @@ export default function ResultPreviewView({
 
         {/* ZIP Contents Preview */}
         {isZip && result.zipEntries && (
-          <div className="space-y-2 rounded-2xl bg-[#F4F7FF] p-3">
+          <div className="max-h-72 space-y-2 overflow-y-auto rounded-2xl bg-[#F4F7FF] p-3">
             {result.zipEntries.map((entry) => (
               <div
                 key={entry.name}
