@@ -2,6 +2,7 @@
 
 :root {
   color-scheme: light;
+  --font-plus-jakarta: "Plus Jakarta Sans";
   --df-primary: #d91b24;
   --df-primary-hover: #b8141c;
   --df-primary-soft: #fff1f2;
