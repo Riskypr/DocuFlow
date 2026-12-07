@@ -88,7 +88,8 @@ const TOOL_CARDS = [
     id: "extract" as const,
     targetView: "extract-rotate" as ViewMode,
     title: "Ekstrak Halaman",
-    description: "Ambil atau pisahkan halaman tertentu",
+    mobileTitle: "Ekstrak & Putar",
+    description: "Ambil, pisahkan, atau putar orientasi halaman",
     desktopDescription: "Ambil halaman tertentu dari dokumen PDF besar menjadi file terpisah.",
     cta: "Pilih Halaman",
     ctaColor: "text-slate-900",
@@ -97,8 +98,9 @@ const TOOL_CARDS = [
     iconBg: "bg-[#E0E7FF]/80 text-slate-800",
     desktopIconBg: "bg-[#E0E7FF] text-[#2563EB]",
     icon: Scissors,
-    keywords: "ekstrak extract pisahkan halaman pdf",
+    keywords: "ekstrak extract pisahkan putar rotate orientasi halaman pdf",
     desktopPrimary: true,
+    mobileVisible: true,
   },
   {
     id: "rotate" as const,
@@ -115,6 +117,7 @@ const TOOL_CARDS = [
     icon: RotateCw,
     keywords: "putar rotate orientasi halaman pdf",
     desktopPrimary: true,
+    mobileVisible: false,
   },
 ];
 
@@ -148,6 +151,8 @@ export default function HomeView({
       .toLowerCase()
       .includes(trimmedQuery);
   });
+
+  const mobileCards = filteredCards.filter((card) => card.id !== "rotate");
 
   const desktopCards = trimmedQuery
     ? filteredCards
@@ -244,12 +249,12 @@ export default function HomeView({
               </h2>
             </div>
             <span className="text-[10px] font-bold tracking-wider text-slate-400 uppercase">
-              5 Pilihan Cepat
+              4 Pilihan Cepat
             </span>
           </div>
 
           <div className="grid grid-cols-2 gap-3">
-            {filteredCards.map((card) => {
+            {mobileCards.map((card) => {
               const Icon = card.icon;
               return (
                 <button
@@ -273,7 +278,7 @@ export default function HomeView({
 
                   <div className="mt-3">
                     <h3 className="text-[14px] font-bold tracking-tight text-[#0F172A]">
-                      {card.title}
+                      {"mobileTitle" in card && card.mobileTitle ? card.mobileTitle : card.title}
                     </h3>
                     <p className="mt-1 text-[11px] leading-snug text-[#64748B]">
                       {card.description}
@@ -292,7 +297,7 @@ export default function HomeView({
                 </button>
               );
             })}
-            {filteredCards.length === 0 && (
+            {mobileCards.length === 0 && (
               <div className="col-span-2 rounded-2xl border border-dashed border-slate-200 bg-white p-6 text-center text-xs text-slate-500">
                 Tidak ada alat yang cocok dengan “{searchQuery}”.
               </div>

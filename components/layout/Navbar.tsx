@@ -13,7 +13,6 @@ import {
   Files,
   ImagePlus,
   LayoutGrid,
-  RefreshCw,
   User,
 } from "lucide-react";
 import Image from "next/image";
@@ -72,26 +71,14 @@ const DESKTOP_TOOLS: {
   {
     id: "extract",
     targetView: "extract-rotate",
-    title: "Ekstrak PDF",
-    badge: "Pisahkan Lembar",
+    title: "Ekstrak & Putar PDF",
+    badge: "Pisahkan & Putar",
     badgeTone: "bg-[#FEF3C7]/80 text-[#B45309]",
     iconBg: "bg-[#FEF3C7]/70 text-[#D97706]",
     description:
-      "Ambil halaman spesifik atau bagi satu dokumen besar menjadi file-file kecil individual.",
+      "Ambil halaman spesifik, bagi dokumen, atau koreksi orientasi halaman 90°/180° secara instan.",
     cta: "Buka Alat Ekstrak",
     icon: CopyPlus,
-  },
-  {
-    id: "rotate",
-    targetView: "extract-rotate",
-    title: "Putar & Orientasi",
-    badge: "90° / 180°",
-    badgeTone: "bg-[#F3E8FF] text-[#7E22CE]",
-    iconBg: "bg-[#F3E8FF] text-[#9333EA]",
-    description:
-      "Koreksi halaman terbalik atau miring dengan rotasi permanen tanpa merusak font dokumen.",
-    cta: "Buka Alat Putar",
-    icon: RefreshCw,
   },
 ];
 
