@@ -2,7 +2,6 @@
 
 import { useEffect, useState } from "react";
 import { useDropzone } from "react-dropzone";
-import { PDFDocument } from "pdf-lib";
 import {
   ArrowDown,
   ArrowLeftRight,
@@ -23,12 +22,12 @@ import {
 } from "lucide-react";
 import {
   IMAGE_TYPES,
-  compressImage,
-  compressImageUltra,
-  compressPdfUltra,
-  estimatePdfUltraSize,
+  compressImageByLevel,
+  compressPdfSmart,
+  estimatePdfCompressionSizes,
   formatFileSize,
   getPdfPageCount,
+  isPdfFile as checkIsPdfFile,
 } from "@/lib/pdf-utils";
 import type { CompressionLevel, ProcessedResult } from "./types";
 
@@ -99,7 +98,7 @@ const COMPRESSION_MODES: {
 ];
 
 function getFileFormatBadge(file: File): string {
-  if (file.type === "application/pdf") return "PDF";
+  if (checkIsPdfFile(file)) return "PDF";
   if (file.type === "image/png") return "PNG";
   if (file.type === "image/webp") return "WEBP";
   return "JPG";
@@ -141,14 +140,14 @@ export default function CompressView({ initialFile, onPreview }: CompressViewPro
     noClick: true,
   });
 
-  const isPdfFile = !!file && file.type === "application/pdf";
+  const isPdfFile = !!file && checkIsPdfFile(file);
   const isImageFile = !!file && !!IMAGE_TYPES[file.type];
   const estimates = estimateState && estimateState.file === file ? estimateState.map : {};
-  const isEstimatingMode = (modeId: CompressionLevel) =>
+  const isEstimatingMode = () =>
     !!file &&
-    (isImageFile || (isPdfFile && modeId === "ultra")) &&
+    (isImageFile || isPdfFile) &&
     (!estimateState || estimateState.file !== file);
-  const estimating = isEstimatingMode(level);
+  const estimating = isEstimatingMode();
   const pdfPageCount =
     file && pageCountState && pageCountState.file === file ? pageCountState.count : null;
 
@@ -163,17 +162,10 @@ export default function CompressView({ initialFile, onPreview }: CompressViewPro
         if (active) setPageCountState({ file, count: null });
       });
 
-    // Sample real pages so Ultra simulation matches actual compressed PDF output
-    estimatePdfUltraSize(file)
-      .then((ultraSize) => {
-        if (active) {
-          setEstimateState({
-            file,
-            map: {
-              ultra: ultraSize,
-            },
-          });
-        }
+    // Sample real pages & embedded images so all 4 category simulations match actual output
+    estimatePdfCompressionSizes(file)
+      .then((map) => {
+        if (active) setEstimateState({ file, map });
       })
       .catch(() => {
         if (active) setEstimateState({ file, map: {} });
@@ -189,10 +181,7 @@ export default function CompressView({ initialFile, onPreview }: CompressViewPro
     let active = true;
     Promise.all(
       COMPRESSION_MODES.map(async (mode) => {
-        const { blob } =
-          mode.id === "ultra"
-            ? await compressImageUltra(file)
-            : await compressImage(file, mode.quality);
+        const { blob } = await compressImageByLevel(file, mode.id);
         return [mode.id, blob.size] as const;
       }),
     )
@@ -227,27 +216,19 @@ export default function CompressView({ initialFile, onPreview }: CompressViewPro
     setError("");
     setNotice("");
     setBusy(true);
-    setProgressText(level === "ultra" ? "Menyiapkan kompresi ultra..." : "");
+    setProgressText(
+      isPdfFile ? `Menyiapkan ${selectedMode.desktopTitle.toLowerCase()}...` : "",
+    );
     try {
-      if (file.type === "application/pdf") {
-        let compressedBytes: Uint8Array;
-        let pageCount: number;
+      if (isPdfFile) {
+        const { bytes: compressedBytes, pageCount } = await compressPdfSmart(
+          file,
+          level,
+          (text) => setProgressText(text),
+        );
 
-        if (level === "ultra") {
-          const res = await compressPdfUltra(file, (cur, total) => {
-            setProgressText(`Mengompres hal. ${cur} / ${total}...`);
-          });
-          compressedBytes = res.bytes;
-          pageCount = res.pageCount;
-        } else {
-          const doc = await PDFDocument.load(await file.arrayBuffer(), {
-            ignoreEncryption: true,
-          });
-          compressedBytes = await doc.save({ useObjectStreams: true });
-          pageCount = doc.getPageCount();
-        }
-
-        const outName = `${file.name.replace(/\.pdf$/i, "")}-${level === "ultra" ? "ultra" : "kompres"}.pdf`;
+        const suffix = level === "ultra" ? "ultra" : level === "max" ? "maks" : "kompres";
+        const outName = `${file.name.replace(/\.pdf$/i, "")}-${suffix}.pdf`;
         const pdfBuffer =
           compressedBytes.byteOffset === 0 &&
           compressedBytes.byteLength === compressedBytes.buffer.byteLength
@@ -260,7 +241,12 @@ export default function CompressView({ initialFile, onPreview }: CompressViewPro
         onPreview({
           id: `${Date.now()}`,
           fileName: outName,
-          badgeLabel: level === "ultra" ? "PDF Kompresi Ultra" : "PDF Optimal",
+          badgeLabel:
+            level === "ultra"
+              ? "PDF Kompresi Ultra"
+              : level === "max"
+                ? "PDF Kompresi Maksimal"
+                : "PDF Optimal",
           actionLabel: "Dikompres",
           blob,
           pdfBuffer,
@@ -269,11 +255,9 @@ export default function CompressView({ initialFile, onPreview }: CompressViewPro
           sourceView: "compress",
         });
       } else if (IMAGE_TYPES[file.type]) {
-        const result =
-          level === "ultra"
-            ? await compressImageUltra(file)
-            : { ...(await compressImage(file, selectedMode.quality)), ext: IMAGE_TYPES[file.type] };
-        const outName = `${file.name.replace(/\.[^.]+$/, "") || "gambar"}-${level === "ultra" ? "ultra" : "kompres"}.${result.ext}`;
+        const result = await compressImageByLevel(file, level);
+        const suffix = level === "ultra" ? "ultra" : level === "max" ? "maks" : "kompres";
+        const outName = `${file.name.replace(/\.[^.]+$/, "") || "gambar"}-${suffix}.${result.ext}`;
         onPreview({
           id: `${Date.now()}`,
           fileName: outName,
@@ -351,7 +335,7 @@ export default function CompressView({ initialFile, onPreview }: CompressViewPro
                     <FileText size={24} />
                   )}
                   <span className="absolute -bottom-0.5 rounded-full bg-slate-900 px-1.5 py-0.5 text-[8px] font-extrabold text-white uppercase">
-                    {file.type === "application/pdf" ? "PDF" : "IMG"}
+                    {isPdfFile ? "PDF" : "IMG"}
                   </span>
                 </div>
 
@@ -359,7 +343,7 @@ export default function CompressView({ initialFile, onPreview }: CompressViewPro
                   <div className="flex items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1 rounded-full bg-[#FFE4E6] px-2 py-0.5 text-[9px] font-extrabold text-[#B91C1C]">
                       <FileText size={10} />
-                      {file.type === "application/pdf" ? "PDF Document" : "Berkas Gambar"}
+                      {isPdfFile ? "PDF Document" : "Berkas Gambar"}
                     </span>
                     <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-600">
                       <CheckCircle2 size={11} /> Siap
@@ -455,9 +439,9 @@ export default function CompressView({ initialFile, onPreview }: CompressViewPro
                     {modeEst !== null && (
                       <div className="shrink-0 text-right">
                         <p className="text-[13px] font-extrabold text-[#B91C1C]">
-                          {isEstimatingMode(mode.id) ? "Menghitung..." : `~${formatFileSize(modeEst)}`}
+                          {isEstimatingMode() ? "Menghitung..." : `~${formatFileSize(modeEst)}`}
                         </p>
-                        {!isEstimatingMode(mode.id) && modePct !== null && modePct > 0 && (
+                        {!isEstimatingMode() && modePct !== null && modePct > 0 && (
                           <span className="mt-0.5 inline-block rounded-full bg-[#ECFDF5] px-2 py-0.5 text-[9px] font-bold text-[#059669]">
                             Hemat {modePct}%
                           </span>
@@ -777,9 +761,9 @@ export default function CompressView({ initialFile, onPreview }: CompressViewPro
                               selected ? "text-[#E11D48]" : "text-[#0F172A]"
                             }`}
                           >
-                            {isEstimatingMode(mode.id) ? "Menghitung..." : `~${formatFileSize(modeEst)}`}
+                            {isEstimatingMode() ? "Menghitung..." : `~${formatFileSize(modeEst)}`}
                           </p>
-                          {!isEstimatingMode(mode.id) && modePct !== null && modePct > 0 && (
+                          {!isEstimatingMode() && modePct !== null && modePct > 0 && (
                             <span className="mt-1 inline-block rounded-full bg-[#DCFCE7] px-2.5 py-0.5 text-[10px] font-bold text-[#059669]">
                               Hemat {modePct}%
                             </span>
