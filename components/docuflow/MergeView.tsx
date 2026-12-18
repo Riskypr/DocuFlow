@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { useDropzone } from "react-dropzone";
 import { DragDropContext, Droppable, Draggable, DropResult } from "@hello-pangea/dnd";
-import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
+import { StandardFonts, rgb } from "pdf-lib";
 import {
   ArrowDown,
   ArrowRight,
@@ -20,7 +20,12 @@ import {
   UploadCloud,
   X,
 } from "lucide-react";
-import { formatFileSize, getPdfPageCount } from "@/lib/pdf-utils";
+import {
+  type MergePageSizeMode,
+  formatFileSize,
+  getPdfPageCount,
+  mergePdfDocuments,
+} from "@/lib/pdf-utils";
 import type { PdfQueueItem, ProcessedResult } from "./types";
 
 interface MergeViewProps {
@@ -31,6 +36,7 @@ interface MergeViewProps {
 export default function MergeView({ initialFiles, onPreview }: MergeViewProps) {
   const [items, setItems] = useState<PdfQueueItem[]>([]);
   const [autoPageNumbers, setAutoPageNumbers] = useState(true);
+  const [pageSizeMode, setPageSizeMode] = useState<MergePageSizeMode>("a4");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -112,12 +118,10 @@ export default function MergeView({ initialFiles, onPreview }: MergeViewProps) {
     }
     setBusy(true);
     try {
-      const merged = await PDFDocument.create();
-      for (const item of items) {
-        const source = await PDFDocument.load(await item.file.arrayBuffer());
-        const copied = await merged.copyPages(source, source.getPageIndices());
-        copied.forEach((page) => merged.addPage(page));
-      }
+      const merged = await mergePdfDocuments(
+        items.map((item) => item.file),
+        pageSizeMode,
+      );
 
       if (autoPageNumbers) {
         const font = await merged.embedFont(StandardFonts.Helvetica);
@@ -191,11 +195,10 @@ export default function MergeView({ initialFiles, onPreview }: MergeViewProps) {
           {/* Dropzone Card */}
           <div
             {...getRootProps()}
-            className={`flex flex-col items-center justify-center rounded-2xl border-2 border-dashed p-6 text-center transition-colors lg:px-8 lg:py-10 ${
-              isDragActive
-                ? "border-[#E11D48] bg-rose-50/50"
-                : "border-slate-300/90 bg-white hover:border-slate-400 lg:border-[#FECDD3] lg:hover:border-[#FDA4AF]"
-            }`}
+            className={`flex flex-col items-center justify-center rounded-2xl border-2 border-dashed p-6 text-center transition-colors lg:px-8 lg:py-10 ${isDragActive
+              ? "border-[#E11D48] bg-rose-50/50"
+              : "border-slate-300/90 bg-white hover:border-slate-400 lg:border-[#FECDD3] lg:hover:border-[#FDA4AF]"
+              }`}
           >
             <input {...getInputProps()} />
             <span className="grid h-12 w-12 place-items-center rounded-full bg-red-50 text-[#D91B24] lg:rounded-xl lg:bg-[#FFF1F2] lg:text-[#E11D48]">
@@ -280,11 +283,10 @@ export default function MergeView({ initialFiles, onPreview }: MergeViewProps) {
                               ref={drag.innerRef}
                               {...drag.draggableProps}
                               style={drag.draggableProps.style}
-                              className={`flex items-center gap-2.5 rounded-2xl border bg-white p-3 transition-shadow lg:gap-3 lg:rounded-xl lg:px-4 lg:py-3.5 ${
-                                snapshot.isDragging
-                                  ? "border-[#E11D48] shadow-lg"
-                                  : "border-slate-200/90 shadow-xs lg:shadow-none"
-                              }`}
+                              className={`flex items-center gap-2.5 rounded-2xl border bg-white p-3 transition-shadow lg:gap-3 lg:rounded-xl lg:px-4 lg:py-3.5 ${snapshot.isDragging
+                                ? "border-[#E11D48] shadow-lg"
+                                : "border-slate-200/90 shadow-xs lg:shadow-none"
+                                }`}
                             >
                               <button
                                 type="button"
@@ -407,16 +409,52 @@ export default function MergeView({ initialFiles, onPreview }: MergeViewProps) {
                 role="switch"
                 aria-checked={autoPageNumbers}
                 onClick={() => setAutoPageNumbers((v) => !v)}
-                className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${
-                  autoPageNumbers ? "bg-[#E11D48]" : "bg-slate-600"
-                }`}
+                className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${autoPageNumbers ? "bg-[#E11D48]" : "bg-slate-600"
+                  }`}
               >
                 <span
-                  className={`block h-5 w-5 rounded-full bg-white shadow transition-transform ${
-                    autoPageNumbers ? "translate-x-5.5" : "translate-x-0.5"
-                  }`}
+                  className={`block h-5 w-5 rounded-full bg-white shadow transition-transform ${autoPageNumbers ? "translate-x-5.5" : "translate-x-0.5"
+                    }`}
                 />
               </button>
+            </div>
+
+            <div className="mt-2.5 space-y-2 rounded-xl bg-slate-800/50 px-3 py-2.5 lg:mt-3 lg:border lg:border-slate-700/60 lg:bg-[#1B263E] lg:px-3.5 lg:py-3">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-bold text-slate-100">Samakan Ukuran Kertas</p>
+                <span className="text-[10px] font-semibold text-emerald-400">
+                  {pageSizeMode === "original" ? "Ukuran Asli" : "Seragam"}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-1 rounded-lg bg-slate-900/70 p-1">
+                {(
+                  [
+                    { id: "a4", label: "A4 Standar" },
+                    { id: "first", label: "Ikuti Hal. 1" },
+                    { id: "original", label: "Asli" },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setPageSizeMode(opt.id)}
+                    className={`rounded-md px-2 py-1.5 text-[10px] font-bold transition-colors ${
+                      pageSizeMode === opt.id
+                        ? "bg-[#E11D48] text-white shadow-xs"
+                        : "text-slate-300 hover:text-white"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              <p className="text-[10px] leading-snug text-slate-400">
+                {pageSizeMode === "a4"
+                  ? "Semua halaman disesuaikan proporsional ke ukuran A4 tanpa terpotong."
+                  : pageSizeMode === "first"
+                    ? "Semua halaman mengikuti ukuran berkas pertama secara proporsional."
+                    : "Mempertahankan ukuran kertas asli tiap berkas."}
+              </p>
             </div>
 
             {/* Desktop CTA inside dark summary card */}

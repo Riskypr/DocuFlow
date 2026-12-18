@@ -9,6 +9,7 @@ import {
   PDFRef,
   PDFStream,
   decodePDFRawStream,
+  degrees,
 } from "pdf-lib";
 
 export const IMAGE_TYPES: Record<string, string> = {
@@ -1018,4 +1019,145 @@ export async function addImagePageToPdf(
     width: drawW,
     height: drawH,
   });
+}
+
+export type MergePageSizeMode = "a4" | "first" | "original";
+
+function getVisualPageBox(page: import("pdf-lib").PDFPage) {
+  const crop = page.getCropBox();
+  const media = page.getMediaBox();
+  const rot = ((page.getRotation().angle % 360) + 360) % 360;
+  const swap = rot === 90 || rot === 270;
+  return {
+    crop,
+    media,
+    rot,
+    visW: swap ? crop.height : crop.width,
+    visH: swap ? crop.width : crop.height,
+  };
+}
+
+function isExactPageMatch(
+  box: ReturnType<typeof getVisualPageBox>,
+  targetW: number,
+  targetH: number,
+): boolean {
+  return (
+    Math.abs(box.visW - targetW) < 1 &&
+    Math.abs(box.visH - targetH) < 1 &&
+    box.rot === 0 &&
+    Math.abs(box.crop.x) < 0.5 &&
+    Math.abs(box.crop.y) < 0.5 &&
+    Math.abs(box.media.x) < 0.5 &&
+    Math.abs(box.media.y) < 0.5
+  );
+}
+
+/**
+ * Merges multiple PDF files into one PDFDocument.
+ * When `pageSizeMode` is `"a4"` or `"first"`, every page is scaled proportionally
+ * and centered onto the uniform paper size without cropping or stretching.
+ */
+export async function mergePdfDocuments(
+  files: File[],
+  pageSizeMode: MergePageSizeMode = "a4",
+): Promise<PDFDocument> {
+  const merged = await PDFDocument.create();
+  let targetSize: [number, number] | null =
+    pageSizeMode === "a4" ? [595.28, 841.89] : null;
+
+  for (const file of files) {
+    const source = await PDFDocument.load(await file.arrayBuffer(), {
+      ignoreEncryption: true,
+    });
+    const srcPages = source.getPages();
+    if (srcPages.length === 0) continue;
+
+    if (pageSizeMode === "original") {
+      const copied = await merged.copyPages(source, source.getPageIndices());
+      copied.forEach((page) => merged.addPage(page));
+      continue;
+    }
+
+    if (!targetSize) {
+      const firstBox = getVisualPageBox(srcPages[0]);
+      targetSize = [firstBox.visW, firstBox.visH];
+    }
+    const [targetW, targetH] = targetSize;
+    const boxes = srcPages.map(getVisualPageBox);
+
+    // Identify pages needing scaling/normalization vs exact match or blank
+    const toEmbedIndices: number[] = [];
+    const toEmbedPages: import("pdf-lib").PDFPage[] = [];
+    const toEmbedBoxes: { left: number; bottom: number; right: number; top: number }[] = [];
+
+    srcPages.forEach((srcPage, idx) => {
+      const box = boxes[idx];
+      if (isExactPageMatch(box, targetW, targetH)) return;
+
+      const contents = srcPage.node.normalizedEntries().Contents;
+      if (contents && contents.size() > 0) {
+        toEmbedIndices.push(idx);
+        toEmbedPages.push(srcPage);
+        toEmbedBoxes.push({
+          left: box.crop.x,
+          bottom: box.crop.y,
+          right: box.crop.x + box.crop.width,
+          top: box.crop.y + box.crop.height,
+        });
+      }
+    });
+
+    // Batch-embed pages per source file so shared fonts/images aren't duplicated
+    const embeddedList =
+      toEmbedPages.length > 0 ? await merged.embedPages(toEmbedPages, toEmbedBoxes) : [];
+    const embeddedByIndex = new Map<number, import("pdf-lib").PDFEmbeddedPage>();
+    toEmbedIndices.forEach((pageIdx, i) => {
+      embeddedByIndex.set(pageIdx, embeddedList[i]);
+    });
+
+    for (let idx = 0; idx < srcPages.length; idx++) {
+      const embedded = embeddedByIndex.get(idx);
+      const box = boxes[idx];
+      if (embedded) {
+        const { crop, rot, visW, visH } = box;
+        const s = Math.min(targetW / visW, targetH / visH);
+        const offsetX = (targetW - visW * s) / 2;
+        const offsetY = (targetH - visH * s) / 2;
+
+        let x = offsetX;
+        let y = offsetY;
+        let drawAngle = 0;
+        if (rot === 90) {
+          x = offsetX;
+          y = offsetY + crop.width * s;
+          drawAngle = -90;
+        } else if (rot === 180) {
+          x = offsetX + crop.width * s;
+          y = offsetY + crop.height * s;
+          drawAngle = 180;
+        } else if (rot === 270) {
+          x = offsetX + crop.height * s;
+          y = offsetY;
+          drawAngle = 90;
+        }
+
+        const outPage = merged.addPage([targetW, targetH]);
+        outPage.drawPage(embedded, {
+          x,
+          y,
+          xScale: s,
+          yScale: s,
+          rotate: degrees(drawAngle),
+        });
+      } else if (isExactPageMatch(box, targetW, targetH)) {
+        const [copied] = await merged.copyPages(source, [idx]);
+        merged.addPage(copied);
+      } else {
+        merged.addPage([targetW, targetH]);
+      }
+    }
+  }
+
+  return merged;
 }
